@@ -2761,7 +2761,7 @@ async def async_setup(hass, config):
         try:
             async def migrate_maps():
                 await hass.async_add_executor_job(
-                    migrate_public_images, Path(hass.config.path("www/bps_maps")), target_dir,
+                    migrate_public_images, Path(config_path) / "www" / "bps_maps", target_dir,
                 )
 
             async with BPS_FILE_LOCK:

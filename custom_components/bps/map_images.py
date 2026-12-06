@@ -16,7 +16,7 @@ MAP_IMAGE_EXTS = {
 
 def private_maps_dir(hass) -> Path:
     """Return the non-public config directory for floor-plan images."""
-    return Path(hass.config.path("bps_maps"))
+    return Path(hass.config.path()) / "bps_maps"
 
 
 def _image_name(name) -> bool:
