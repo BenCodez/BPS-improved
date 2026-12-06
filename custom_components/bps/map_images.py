@@ -9,6 +9,7 @@ import tempfile
 
 _LOGGER = logging.getLogger(__name__)
 
+PRIVATE_MAPS_DIR = "bps_maps"
 MAP_IMAGE_EXTS = {
     ".png", ".jpg", ".jpeg", ".jfif", ".jpe", ".gif", ".webp", ".bmp", ".svg", ".avif",
 }
@@ -16,7 +17,7 @@ MAP_IMAGE_EXTS = {
 
 def private_maps_dir(hass) -> Path:
     """Return the non-public config directory for floor-plan images."""
-    return Path(hass.config.path()) / "bps_maps"
+    return Path(hass.config.path(PRIVATE_MAPS_DIR))
 
 
 def _image_name(name) -> bool:

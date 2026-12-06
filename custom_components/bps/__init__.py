@@ -57,7 +57,9 @@ from .storage import (
     reload_unverified_layout,
     save_bps_data,
 )
-from .map_images import MAP_IMAGE_EXTS, map_image_path, migrate_public_images, private_maps_dir
+from .map_images import (
+    MAP_IMAGE_EXTS, PRIVATE_MAPS_DIR, map_image_path, migrate_public_images, private_maps_dir,
+)
 from .const import ACCURACY_ENTITY_ID
 from . import history as history_mod
 from .zone_adjust import adjust_zones, adjust_subzones
@@ -2755,7 +2757,7 @@ async def async_setup(hass, config):
             _LOGGER.warning("Optional phone accuracy command recovery is unavailable; survey data was preserved")
 
         config_path = hass.config.path()
-        target_dir = private_maps_dir(hass)
+        target_dir = Path(config_path) / PRIVATE_MAPS_DIR
         tracker_icons_dir = os.path.join(config_path, "www", "bps_icons")
 
         try:
