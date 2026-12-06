@@ -57,6 +57,7 @@ from .storage import (
     reload_unverified_layout,
     save_bps_data,
 )
+from .map_images import MAP_IMAGE_EXTS, map_image_path, migrate_public_images, private_maps_dir
 from .const import ACCURACY_ENTITY_ID
 from . import history as history_mod
 from .zone_adjust import adjust_zones, adjust_subzones
@@ -238,9 +239,7 @@ RADIUS_JUMP_TOL = 0.5
 # Uploaded floor-plan maps: accepted image extensions and a size cap. Client
 # filenames are never trusted for filesystem paths (see _safe_maps_child).
 # .jfif/.jpe are ordinary JPEG variants a browser's image/jpeg picker yields.
-_ALLOWED_MAP_EXTS = {
-    ".png", ".jpg", ".jpeg", ".jfif", ".jpe", ".gif", ".webp", ".bmp", ".svg", ".avif",
-}
+_ALLOWED_MAP_EXTS = MAP_IMAGE_EXTS
 MAX_MAP_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 # Non-map files that live in www/bps_maps and must never be deletable via the
 # save_text "remove" field (that field is only meant to drop an old map image).
@@ -2728,6 +2727,7 @@ async def async_setup(hass, config):
             hass.http.register_view(BPSFrontendView())
             hass.http.register_view(BPSSaveAPIText())
             hass.http.register_view(BPSMapsListAPI())
+            hass.http.register_view(BPSMapImageAPI())
             hass.http.register_view(BPSTrackerIconsListAPI())
             hass.http.register_view(BPSUploadTrackerIconAPI())
             hass.http.register_view(BPSReadAPIText())
@@ -2755,14 +2755,19 @@ async def async_setup(hass, config):
             _LOGGER.warning("Optional phone accuracy command recovery is unavailable; survey data was preserved")
 
         config_path = hass.config.path()
-        target_dir = os.path.join(config_path, "www", "bps_maps")
+        target_dir = private_maps_dir(hass)
         tracker_icons_dir = os.path.join(config_path, "www", "bps_icons")
 
         try:
-            await aiofiles.os.makedirs(target_dir, exist_ok=True)
-            _LOGGER.info(f"Folder {target_dir} has been created or already existed")
+            async def migrate_maps():
+                await hass.async_add_executor_job(
+                    migrate_public_images, Path(hass.config.path("www/bps_maps")), target_dir,
+                )
+
+            async with BPS_FILE_LOCK:
+                await finish_persistence(migrate_maps())
         except Exception as e:
-            _LOGGER.error(f"Could not create the folder {target_dir}: {e}")
+            _LOGGER.error("Could not initialize private BPS maps in %s: %s", target_dir, e)
             return
 
         try:
@@ -3054,7 +3059,7 @@ class BPSSaveAPIText(HomeAssistantView):
         except (ValueError, TypeError):
             return web.Response(status=400, text="Coordinates must be valid JSON")
 
-        maps_path = hass.config.path("www/bps_maps")
+        maps_path = private_maps_dir(hass)
 
         try: # Persist the layout to the store + handle map upload/removal
             # Serialized with the calibration writers so read-modify-write
@@ -3121,7 +3126,7 @@ class BPSSaveAPIText(HomeAssistantView):
             map_file = data.get("file")
             if not map_file:
                 return web.Response(status=400, text="Missing file")
-            map_target = _safe_maps_child(maps_path, map_file.filename, _ALLOWED_MAP_EXTS)
+            map_target = await hass.async_add_executor_job(map_image_path, maps_path, map_file.filename)
             if map_target is None:
                 return web.Response(status=400, text="Invalid map filename")
             map_bytes = map_file.file.read()
@@ -3136,8 +3141,12 @@ class BPSSaveAPIText(HomeAssistantView):
         remove_target = None
         remove_file = data.get("remove")
         if remove_file:
-            remove_target = _safe_maps_child(maps_path, remove_file, None)
-            if remove_target is None or remove_target.name in _PROTECTED_MAPS_FILES:
+            remove_name = Path(str(remove_file)).name
+            remove_target = Path(maps_path) / remove_name
+            if (not remove_name or remove_name.startswith(".")
+                    or any(char in remove_name for char in ("\\", "\x00"))
+                    or Path(maps_path).is_symlink() or remove_target.is_symlink()
+                    or remove_name in _PROTECTED_MAPS_FILES):
                 return web.Response(status=400, text="Invalid remove target")
 
         # --- Inputs valid: persist. Map first (so the saved layout never names
@@ -3681,8 +3690,32 @@ class BPSScannerLinkingAPI(HomeAssistantView):
         return web.json_response(data)
 
 
+class BPSMapImageAPI(HomeAssistantView):
+    """Serve a private floor-plan image to an authenticated HA client."""
+
+    url = "/api/bps/map/{filename}"
+    name = "api:bps:map"
+    requires_auth = True
+
+    async def get(self, request, filename):
+        hass = request.app["hass"]
+
+        def find_image():
+            target = map_image_path(private_maps_dir(hass), filename)
+            return target if target is not None and target.is_file() else None
+
+        target = await hass.async_add_executor_job(find_image)
+        if target is None:
+            return web.Response(status=404, text="Map not found")
+        return web.FileResponse(target, headers={
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+
 class BPSMapsListAPI(HomeAssistantView):
-    """API to list map files in /www/bps_maps."""
+    """List floor-plan images from the private BPS map directory."""
     url = "/api/bps/maps"
     name = "api:bps:maps"
     requires_auth = True
@@ -3690,17 +3723,17 @@ class BPSMapsListAPI(HomeAssistantView):
     @staticmethod
     def _list_map_files(maps_path):
         """List map file names from disk (runs in executor)."""
-        with os.scandir(maps_path) as entries:
-            return [
-                entry.name
-                for entry in entries
-                if entry.is_file() and entry.name.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
-            ]
+        if maps_path.is_symlink() or not maps_path.is_dir():
+            return []
+        return sorted(
+            entry.name for entry in maps_path.iterdir()
+            if map_image_path(maps_path, entry.name) is not None and entry.is_file()
+        )
 
     async def get(self, request):
         """Return a list of map files as JSON."""
         hass = request.app["hass"]
-        maps_path = hass.config.path("www/bps_maps")
+        maps_path = private_maps_dir(hass)
 
         try:
             file_names = await hass.async_add_executor_job(self._list_map_files, maps_path)

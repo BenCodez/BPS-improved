@@ -257,8 +257,7 @@ async def migrate_legacy(hass) -> None:
     a blank/whitespace file (the issue-#104 artifact — no recoverable data) is
     deleted; a corrupt-but-non-empty file is LEFT in place (may be
     hand-recoverable); a valid file is saved to the store, verified, and only
-    then deleted — closing the ``/local/`` exposure. Map images stay in
-    ``www/bps_maps`` (served via ``/local/``) and are untouched.
+    then deleted. Image migration is handled separately in map_images.py.
     """
     await _migrate_one(
         _layout_store(hass), _legacy_layout_path(hass), "layout",

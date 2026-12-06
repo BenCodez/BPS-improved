@@ -6153,22 +6153,52 @@ document.addEventListener('DOMContentLoaded', async () => {
         ctx.restore();
     }
 
-    // Display selected map
+    // Decode privately off-screen. Only the current selection may commit
+    // the canvas, floor metadata or edit state, regardless of response order.
+    let mapLoadGeneration = 0;
+    async function loadPrivateFloorImage(value) {
+        const response = await bpsFetch(`/api/bps/map/${encodeURIComponent(value)}`, {redirect: "error"});
+        if (!response.ok) throw new Error(`Floor image request failed (${response.status})`);
+        const url = URL.createObjectURL(await response.blob());
+        try {
+            const candidate = new Image();
+            candidate.src = url;
+            await candidate.decode();
+            return candidate;
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+
     async function selectExistingMap(value) {
-        // Abandon any in-progress draw/edit so its handlers and half-built
-        // polygon can't bleed onto the newly-selected floor.
+        const generation = ++mapLoadGeneration;
+        let candidate;
+        try {
+            candidate = await loadPrivateFloorImage(value);
+        } catch (error) {
+            if (generation !== mapLoadGeneration) return;
+            console.error("Could not load BPS floor image", error);
+            mapSelector.value = Array.from(mapSelector.options).some(option => option.value === imgfilename)
+                ? imgfilename : "";
+            bpsToast("Could not load the floor image. Re-select it or upload a new image.");
+            return;
+        }
+        if (generation !== mapLoadGeneration) return;
+
+        // Abandon any in-progress draw/edit so it cannot affect the new floor.
         removeListeners();
         buttonreset();
         zonePoints = [];
         selectedVertex = null;
         draggingZone = false;
         editTarget = null;
-        img.src = `/local/bps_maps/${value}`;
+        img = candidate;
         imgfilename = value;
         mapname.value = removeExtension(value);
         SelMapName = mapname.value;
         hoveredReceiver = null;
-        await setupCanvasWithImage(img, canvas);
+        // The off-screen image is already decoded; setup draws synchronously.
+        void setupCanvasWithImage(img, canvas);
         new_floor = false;
         drawElements();
         historyAfterFloorChange();
@@ -6182,6 +6212,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     upload.addEventListener('change', event => {
         const file = event.target.files[0];
         if (!file) return;
+
+        const generation = ++mapLoadGeneration;
 
         // A new image switches floors: drop any open adjust preview so its
         // (previous-floor) ghost/bar can't linger or apply onto the new floor.
@@ -6198,11 +6230,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         SelMapName = mapname.value;
 
         const reader = new FileReader();
-        reader.onload = function () {
-            img.src = reader.result;
-            setupCanvasWithImage(img, canvas).then(() => {
-                drawElements();
-            });
+        reader.onload = async function () {
+            if (generation !== mapLoadGeneration) return;
+            const candidate = new Image();
+            candidate.src = reader.result;
+            try {
+                await candidate.decode();
+            } catch (error) {
+                if (generation === mapLoadGeneration) bpsToast("Could not decode the uploaded floor image.");
+                return;
+            }
+            if (generation !== mapLoadGeneration) return;
+            img = candidate;
+            void setupCanvasWithImage(img, canvas);
+            drawElements();
         };
         reader.readAsDataURL(file);
         new_floor = true;
@@ -6210,19 +6251,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function setupCanvasWithImage(img, canvas) {
         return new Promise((resolve) => {
-            const ctx = canvas.getContext('2d');
-            
-            img.onload = () => {
+            if (img.complete && img.naturalWidth > 0) {
                 setupImageSize(img, canvas);
-                resolve(); // Resolve when completed
-            };
-            img.onerror = () => {
-                // Settle the promise so callers (including the startup
-                // auto-open) continue instead of hanging forever.
-                console.error(`Failed to load floor image: ${img.src}`);
-                messdiv.innerHTML = '<p class="text-sm text-gray-500">Could not load the floor image for this map. Re-select it or upload a new image.</p>';
                 resolve();
-            };
+            } else {
+                img.onload = () => {
+                    setupImageSize(img, canvas);
+                    resolve();
+                };
+                img.onerror = () => {
+                    console.error("Could not decode BPS floor image");
+                    bpsToast("Could not load the floor image. Re-select it or upload a new image.");
+                    resolve();
+                };
+            }
     
             // Add the buttons
             drawAreaButton.className = 'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&amp;_svg]:pointer-events-none [&amp;_svg]:size-4 [&amp;_svg]:shrink-0 border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2';

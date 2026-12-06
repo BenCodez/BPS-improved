@@ -372,7 +372,7 @@ class BpsMapCard extends HTMLElement {
   // a token has failed 5 times (a dead/revoked session must not keep feeding
   // HA's http.ban and get the IP banned). A different token clears all of that.
   // Callers treat a null / non-ok result as "no data this cycle".
-  async _apiFetch(path) {
+  async _apiFetch(path, options = {}) {
     const auth = this._hass && this._hass.auth;
     if (!auth) return null;
     // HA does not proactively refresh the access token for manual fetches (its
@@ -395,7 +395,7 @@ class BpsMapCard extends HTMLElement {
     }
     if (token === this._authDeadToken && (this._authFails || 0) >= 5) return null; // dead token: silent
     if (Date.now() < (this._authFailUntil || 0)) return null;                      // rate backoff
-    const res = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+    const res = await fetch(path, { ...options, headers: { Authorization: "Bearer " + token } });
     if (res.status === 401 || res.status === 403) {
       // Bounded backoff (5s -> 5min) AND a hard cap of attempts per token, so
       // failed auth can't keep hitting the ban tracker.
@@ -968,11 +968,23 @@ class BpsMapCard extends HTMLElement {
     }
   }
 
+  _mapApiUrl(name) {
+    return `/api/bps/map/${encodeURIComponent(name)}`;
+  }
+
   async _resolveMapUrl(resolvedFloorName) {
-    if (this._config.image) return this._config.image;
+    if (this._config.image) {
+      const image = String(this._config.image);
+      const parsed = new URL(image, window.location.href);
+      const legacy = parsed.pathname.match(/^\/local\/bps_maps\/([^/]+)$/);
+      if (parsed.origin === window.location.origin && legacy) {
+        return this._mapApiUrl(decodeURIComponent(legacy[1]));
+      }
+      return image;
+    }
     const explicitMap = String(this._config.map_file || "").trim();
     if (explicitMap) {
-      return `/local/bps_maps/${explicitMap}`;
+      return this._mapApiUrl(explicitMap);
     }
 
     const floorName = String(resolvedFloorName || this._config.floor || "").trim();
@@ -985,13 +997,13 @@ class BpsMapCard extends HTMLElement {
     }
     const maps = await mapsRes.json();
     if (!Array.isArray(maps) || maps.length === 0) {
-      throw new Error("No map files found in /local/bps_maps.");
+      throw new Error("No floor-plan images found in BPS.");
     }
 
     const normalizedFloor = this._normalize(floorName);
     const exactName = maps.find((m) => this._normalize(m) === normalizedFloor);
     if (exactName) {
-      return `/local/bps_maps/${exactName}`;
+      return this._mapApiUrl(exactName);
     }
 
     const byBaseName = maps.find((m) => {
@@ -999,15 +1011,35 @@ class BpsMapCard extends HTMLElement {
       return this._normalize(base) === normalizedFloor;
     });
     if (byBaseName) {
-      return `/local/bps_maps/${byBaseName}`;
+      return this._mapApiUrl(byBaseName);
     }
 
     throw new Error(
-      `No map image matched floor "${floorName}". Add map_file, image, or rename a file in /local/bps_maps.`,
+      `No map image matched floor "${floorName}". Add map_file, image, or upload an image in Map & Setup.`,
     );
   }
 
-  _loadFloorImage(url, expectedGen) {
+  async _loadFloorImage(url, expectedGen) {
+    const parsed = new URL(url, window.location.href);
+    const isPrivateMap = parsed.origin === window.location.origin
+      && /^\/api\/bps\/map\/[^/]+$/.test(parsed.pathname);
+    let objectUrl = null;
+    try {
+      if (isPrivateMap) {
+        const response = await this._apiFetch(parsed.pathname + parsed.search, {redirect: "error"});
+        if (expectedGen !== this._runGeneration) return;
+        if (!response?.ok) throw new Error("Could not fetch the private BPS floor image.");
+        const blob = await response.blob();
+        if (expectedGen !== this._runGeneration) return;
+        objectUrl = URL.createObjectURL(blob);
+      }
+      await this._decodeFloorImage(objectUrl || url, expectedGen);
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  _decodeFloorImage(url, expectedGen) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
@@ -1021,7 +1053,8 @@ class BpsMapCard extends HTMLElement {
         this._imgNaturalH = img.naturalHeight;
         resolve();
       };
-      img.onerror = () => reject(new Error(`Could not load floor image: ${url}`));
+      img.onerror = () => expectedGen === this._runGeneration
+        ? reject(new Error("Could not decode the floor image.")) : resolve();
       img.src = url;
     });
   }
@@ -1474,7 +1507,7 @@ class BpsMapCardEditor extends HTMLElement {
     root.appendChild(entRow);
     this._inputs.entities = entInp;
 
-    mk("Map file (optional, filename in www/bps_maps)", "map_file", "text", "floor.png");
+    mk("Map file (optional, filename in BPS)", "map_file", "text", "floor.png");
     mk("Image URL (optional, overrides map file)", "image", "text", "https://...");
     mk("Poll interval (seconds)", "poll_interval", "number", "3");
     mk("Label scale (percent, e.g. 100 or 200)", "scale_labels", "number", "100");

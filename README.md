@@ -161,7 +161,7 @@ Older flat-file layouts and calibration data use the existing migration path.
 
 Take a full Home Assistant backup and obtain the replacement files before
 switching. **Keep the existing BPS entry in Settings → Devices & Services**;
-do not delete it or add another BPS entry. Keep `.storage` and `www/bps_maps`
+do not delete it or add another BPS entry. Keep `.storage` and `bps_maps`
 intact as well.
 
 **HACS replacement:** HACS can display **Integration is configured** and tell
@@ -192,6 +192,21 @@ from the older HACS repository, or it will overwrite this fork. Manage subsequen
 updates manually until you can switch the HACS source while retaining the BPS
 entry. Compatibility is covered by automated tests, but replacement on a live
 Home Assistant installation still needs verification.
+
+### Floor-plan image storage
+
+Floor-plan images live in the private Home Assistant config directory
+`bps_maps`. Back up both map folders before upgrading. On startup, BPS moves
+images from the old `www/bps_maps` only after verifying the private copy.
+When a different image already has the same name, BPS keeps it active and
+archives the old copy under `bps_maps/.legacy-conflicts`, with a warning that
+identifies the image. A failed migration leaves the original in place and logs
+a warning for the next retry.
+
+Built-in BPS cards still accept existing `map_file` and same-origin
+`image: /local/bps_maps/…` settings. Other card types or direct links that
+rely on public floor images are not automatically converted. Tracker icons
+are unchanged.
 
 ### Release update notifications
 
