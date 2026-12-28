@@ -766,3 +766,76 @@ def test_indoor_tick_keeps_legacy_admission_without_proved_direct_tracker(hass, 
     assert bps.new_global_data == {}
     assert sensors["sensor.tag_bps_nearest_zone"]._state == "synthetic_previous_zone"
     assert bps.apitricords == [previous]
+
+
+def test_direct_snapshot_only_detaches_retained_history_rows():
+    class CountedRow(dict):
+        visited = 0
+
+        def items(self):
+            type(self).visited += 1
+            return super().items()
+
+    payload = snapshot()
+    ad = payload["devices"]["synthetic-tracker"]["scanners"][MAC]
+    ad["history"] = [CountedRow(stamp=i, nested={"values": [i]}) for i in range(64)]
+    copied = BermudaDirect._snapshot(payload)
+    kept = copied["devices"]["synthetic-tracker"]["scanners"][MAC]["history"]
+    assert len(kept) == 5
+    assert CountedRow.visited == 5
+    assert kept == [{"stamp": float(i), "nested": {"values": [float(i)]}} for i in range(5)]
+    kept[0]["nested"]["values"].append(99)
+    assert ad["history"][0]["nested"]["values"] == [0]
+
+
+def test_direct_snapshot_detaches_each_pair_even_when_source_shares_nested_data():
+    payload = snapshot()
+    existing = payload["devices"]["synthetic-tracker"]["scanners"][MAC]
+    shared = {"nested": {"reasons": ["synthetic"]}}
+    existing["quality"] = shared
+    other = measurement(OTHER)
+    other["quality"] = shared
+    payload["devices"]["synthetic-tracker"]["scanners"][OTHER] = other
+    copied = BermudaDirect._snapshot(payload)["devices"]["synthetic-tracker"]["scanners"]
+    copied[MAC]["quality"]["nested"]["reasons"].append("changed")
+    assert copied[OTHER]["quality"] == shared
+    assert existing["quality"] == {"nested": {"reasons": ["synthetic"]}}
+
+
+@pytest.mark.parametrize("history", [None, {"nested": [1]}, (), ({"stamp": 1},) * 8])
+def test_direct_snapshot_preserves_nonlist_and_tuple_history_contract(history):
+    payload = snapshot()
+    payload["devices"]["synthetic-tracker"]["scanners"][MAC]["history"] = history
+    copied = BermudaDirect._snapshot(payload)["devices"]["synthetic-tracker"]["scanners"][MAC]
+    expected = ([{"stamp": 1.0}] * 5 if isinstance(history, tuple) and history
+                else [] if isinstance(history, tuple) else history)
+    assert copied["history"] == expected
+
+
+
+def test_diagnostic_snapshot_copies_provenance_once_without_aliasing(hass, monkeypatch):
+    class CountedProvenance(dict):
+        copied = 0
+
+        def __deepcopy__(self, memo):
+            type(self).copied += 1
+            return copy.deepcopy(dict(self), memo)
+
+    data, _, _, _, _, _, _, _ = prepared(hass, monkeypatch)
+    hass.data["bps"]["layout"] = data
+    original_reading = BermudaDirect.reading
+    raw_provenance = []
+
+    def track_copy(self, *args, **kwargs):
+        state = original_reading(self, *args, **kwargs)
+        value = CountedProvenance(state.attributes["bps_source"])
+        state.attributes["bps_source"] = value
+        raw_provenance.append(value)
+        return state
+
+    monkeypatch.setattr(BermudaDirect, "reading", track_copy)
+    row = bps._diagnostic_snapshot(hass, ["tag"], 1000)["readings"][0]
+    assert CountedProvenance.copied == 1
+    assert row["measurement_source"] == raw_provenance[0]
+    row["measurement_source"]["quality"]["reasons"].append("changed")
+    assert raw_provenance[0]["quality"]["reasons"] == []

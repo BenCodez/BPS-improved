@@ -3420,9 +3420,6 @@ def _diagnostic_snapshot(hass, targets, now):
                     age = _reading_age_secs(state, now=now)
                     row.update({"raw_state": str(raw)[:256], "unit": str(unit)[:32] if unit is not None else None,
                                 "age_s": age, "status": "invalid"})
-                    provenance = state.attributes.get("bps_source")
-                    if isinstance(provenance, dict):
-                        row["measurement_source"] = copy.deepcopy(provenance)
                     ts = getattr(state, "last_updated", None) or getattr(state, "last_changed", None)
                     try:
                         row["observed"] = ts.timestamp()
@@ -3451,6 +3448,7 @@ def _diagnostic_snapshot(hass, targets, now):
                         pass
                     if raw in ("unknown", "unavailable"):
                         row["status"] = str(raw)
+                        provenance = state.attributes.get("bps_source")
                         if isinstance(provenance, dict):
                             row["status"] = provenance.get("status") or "unavailable"
                 readings.append(row)
