@@ -75,10 +75,11 @@ def detached(value, depth=0, *, max_items=64):
     if isinstance(value, Mapping):
         return {detached(k): detached(v, depth + 1) for k, v in islice(value.items(), 128) if isinstance(k, str)}
     if isinstance(value, (list, tuple)):
-        # Native lists/tuples need no intermediate slice. Preserve slicing
-        # semantics for other accepted sequence subclasses.
-        items = islice(value, max_items) if type(value) in (list, tuple) else value[:max_items]
-        return [detached(v, depth + 1) for v in items]
+        # Native lists/tuples need no intermediate slice. For subclasses,
+        # preserve the existing slice semantics but still enforce our bound
+        # even if a subclass returns more items than requested.
+        items = value if type(value) in (list, tuple) else value[:64]
+        return [detached(v, depth + 1) for v in islice(items, max_items)]
     return None
 
 

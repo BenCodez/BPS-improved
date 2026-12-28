@@ -839,3 +839,15 @@ def test_diagnostic_snapshot_copies_provenance_once_without_aliasing(hass, monke
     assert row["measurement_source"] == raw_provenance[0]
     row["measurement_source"]["quality"]["reasons"].append("changed")
     assert raw_provenance[0]["quality"]["reasons"] == []
+
+
+def test_direct_history_cap_survives_sequence_subclass_ignoring_slice_limit():
+    class LooseSlice(list):
+        def __getitem__(self, index):
+            return list(self) if isinstance(index, slice) else super().__getitem__(index)
+
+    payload = snapshot()
+    history = LooseSlice({"stamp": i} for i in range(8))
+    payload["devices"]["synthetic-tracker"]["scanners"][MAC]["history"] = history
+    copied = BermudaDirect._snapshot(payload)["devices"]["synthetic-tracker"]["scanners"][MAC]
+    assert copied["history"] == [{"stamp": float(i)} for i in range(5)]
