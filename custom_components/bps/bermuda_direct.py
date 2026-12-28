@@ -36,6 +36,7 @@ MEASUREMENT_FIELDS = ("device_id", "source_id", "observed", "observed_clock", "s
     "rssi", "raw_rssi", "filtered_rssi", "rssi_offset", "reference_power", "attenuation", "raw_distance",
     "filtered_distance", "distance", "distance_raw", "tx_power", "model_version", "reference_power_verified", "quality",
     "unavailable", "history", "history_status", "history_omitted")
+ADVERT_FIELDS = SCANNER_FIELDS + MEASUREMENT_FIELDS
 DEVICE_FIELDS = ("device_id", "owner_id", "address", "name", "slug", "unique_id", "source_aliases", "tracked",
                  "address_type", "area_id", "area_name", "hardware")
 
@@ -55,26 +56,36 @@ def public_id(value):
     return "private_" + hashlib.sha256(value.lower().encode()).hexdigest()[:32] if PRIVATE.fullmatch(value) else value
 
 
-def detached(value, depth=0):
+def detached(value, depth=0, *, max_items=64):
     """JSON bounds and private-ID hygiene even for optional nested diagnostics."""
     if depth > 6:
         return None
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
+        value = value[:512]
+        # A private ID is 32 hexadecimal characters; shorter strings cannot
+        # match. Keep the same truncation/redaction for all longer strings.
+        if len(value) < 32:
+            return value
         return re.sub(r"(?<!private_)(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])",
-                      lambda match: public_id(match[0]), value[:512])
+                      lambda match: public_id(match[0]), value)
     if isinstance(value, (int, float)):
         return number(value)
     if isinstance(value, Mapping):
         return {detached(k): detached(v, depth + 1) for k, v in islice(value.items(), 128) if isinstance(k, str)}
     if isinstance(value, (list, tuple)):
-        return [detached(v, depth + 1) for v in value[:64]]
+        # Native lists/tuples need no intermediate slice. For subclasses,
+        # preserve the existing slice semantics but still enforce our bound
+        # even if a subclass returns more items than requested.
+        items = value if type(value) in (list, tuple) else value[:64]
+        return [detached(v, depth + 1) for v in islice(items, max_items)]
     return None
 
 
-def fields(row, names):
-    result = {field: detached(row[field]) for field in names if field in row and field != "hardware"}
+def fields(row, names, *, history_limit=64):
+    result = {field: detached(row[field], max_items=history_limit) if field == "history"
+              else detached(row[field]) for field in names if field in row and field != "hardware"}
     if "hardware" in names and "hardware" in row:
         from .scanner_hardware import hardware_metadata
         result["hardware"] = hardware_metadata(row["hardware"])
@@ -234,9 +245,10 @@ class BermudaDirect:
                 result["bridge_omitted"]["observations"] += max(0, len(ads) - min(MAX_SCANNERS, remaining))
                 for sid, advert in islice(ads.items(), min(MAX_SCANNERS, remaining)):
                     if isinstance(sid, str) and isinstance(advert, Mapping):
-                        ad = fields(advert, SCANNER_FIELDS + MEASUREMENT_FIELDS)
-                        if isinstance(ad.get("history"), list):
-                            ad["history"] = ad["history"][:5]
+                        # The bridge has always exposed only the first five
+                        # runtime samples. Bound the copy before descending
+                        # into history, not after copying up to 64 rows.
+                        ad = fields(advert, ADVERT_FIELDS, history_limit=5)
                         device["scanners"][sid] = ad
                         remaining -= 1
             result["devices"][public_id(did)] = device
